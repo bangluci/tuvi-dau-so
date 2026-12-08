@@ -2,16 +2,20 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart, Palace, Star } from '@/lib/ziwei/types';
-import { BRANCHES, STEMS } from '@/lib/ziwei/constants';
 import { boshiShenName, jiangQianShenName, suiQianShenName } from '@/lib/ziwei/shier-shen';
 import PalaceCell from './PalaceCell';
 import TimeNav, { type TimeView, getYearStemIndex, buildSiHuaOverlay } from './TimeNav';
+import { CAN_VI, CHI_VI, JU_VI, YIN_YANG_VI, BRIGHT_VI, TU_HOA_VI, palaceVi, palaceMeaning } from '@/lib/vi-names';
 
 interface ChartBoardProps {
   chart: ZiweiChart;
   onStarSelect?: (star: Star, palace: Palace) => void;
   onPalaceSelect?: (palace: Palace) => void;
   onSiHuaClick?: (starName: string, siHua: string, view: TimeView) => void;
+  /** Người xem bấm "Hỏi AI về cung này" */
+  onAskPalace?: (palace: Palace) => void;
+  /** AI đang trả lời lượt khác: tạm khóa nút hỏi */
+  askBusy?: boolean;
 }
 
 const BRANCH_GRID_POS: Record<number, [number, number]> = {
@@ -53,7 +57,7 @@ function getSanFangSiZheng(branch: number): [number, number, number, number] {
 
 const ANIMATION_ORDER = [5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4];
 
-export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick }: ChartBoardProps) {
+export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick, onAskPalace, askBusy }: ChartBoardProps) {
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
   const [timeView, setTimeView] = useState<TimeView>('mingpan');
   const [liunianYear, setLiunianYear] = useState<number>(new Date().getFullYear());
@@ -73,7 +77,7 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
     }
     return {};
   })();
-  const overlayLabel = timeView === 'daxian' ? '限' : timeView === 'liunian' ? '年' : undefined;
+  const overlayLabel = timeView === 'daxian' ? 'Hạn' : timeView === 'liunian' ? 'Năm' : undefined;
 
   // 十二神煞只在展示层计算：岁前/将前按当前视图支，博士始终按生年干与性别。
   const shierShenAnchor = timeView === 'liunian'
@@ -95,9 +99,14 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
   const sanFangBranches = selectedBranch !== null ? getSanFangSiZheng(selectedBranch) : null;
   const sanFangSet = sanFangBranches ? new Set(sanFangBranches) : null;
 
+  const { birthInfo, lunarInfo } = chart;
+  const orig = birthInfo.origInput;
+  const solarDate = orig ? `${orig.day}/${orig.month}/${orig.year}` : `${birthInfo.day}/${birthInfo.month}/${birthInfo.year}`;
+  const lunarDate = `${lunarInfo.lunarDay}/${Math.abs(lunarInfo.lunarMonth)}${lunarInfo.isLeapMonth ? ' nhuận' : ''}`;
+  const selected = selectedBranch !== null ? palaceMap[selectedBranch] : null;
+
   return (
-    <div className="w-full select-none">
-      {/* 时间导航轴 */}
+    <div className="tv-chart">
       <TimeNav
         chart={chart}
         view={timeView}
@@ -106,38 +115,14 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
         onYearChange={setLiunianYear}
       />
 
-      {/* 命盘标题 */}
-      <motion.div
-        initial={{ opacity: 0, y: -8 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="text-center mb-3"
-      >
-        <div className="text-[10px] tracking-[0.5em] uppercase mb-1" style={{ color: 'var(--t-faint)' }}>
-          Zi Wei Dou Shu
-        </div>
-        <h2 className="text-sm tracking-[0.25em] font-medium" style={{ color: 'var(--t-gold)' }}>
-          {chart.birthInfo.name ? `${chart.birthInfo.name} · ` : ''}紫微斗数命盘
-        </h2>
-      </motion.div>
-
-      {/* 4x4 命盘网格（含 SVG 叠加层） */}
-      <div
-        className="grid rounded-xl overflow-hidden relative"
-        style={{
-          gridTemplateColumns: 'repeat(4, 1fr)',
-          gridTemplateRows: 'repeat(4, auto)',
-          gap: '1px',
-          background: 'var(--t-border)',
-          border: '1px solid var(--t-border)',
-          boxShadow: '0 4px 32px rgba(0,0,0,0.15)',
-        }}
-      >
+      {/* Lá số 4×4: 12 cung quanh thiên bàn */}
+      <div className="tv-grid">
         {ANIMATION_ORDER.map((branch, i) => {
           const [row, col] = BRANCH_GRID_POS[branch];
           const palace = palaceMap[branch];
           if (!palace) return null;
           return (
-            <div key={branch} style={{ gridRow: row, gridColumn: col, background: 'var(--t-bg)' }}>
+            <div key={branch} className="tv-grid-slot" style={{ gridRow: row, gridColumn: col }}>
               <PalaceCell
                 palace={palace}
                 shierShen={{
@@ -149,7 +134,7 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
                 onStarClick={(star) => onStarSelect?.(star, palace)}
                 isSelected={selectedBranch === branch}
                 isSanFang={!!(sanFangSet?.has(branch) && selectedBranch !== branch)}
-                delay={i * 0.04}
+                delay={i * 0.03}
                 overlayStarSiHua={Object.keys(overlayData).length > 0 ? overlayData : undefined}
                 overlayLabel={overlayLabel}
                 onSiHuaClick={(starName, siHua) => onSiHuaClick?.(starName, siHua, timeView)}
@@ -158,46 +143,29 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
           );
         })}
 
-        {/* 中央信息区 */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ delay: 0.5 }}
-          className="flex flex-col items-center justify-center p-4 gap-3"
-          style={{ gridRow: '2 / 4', gridColumn: '2 / 4', background: 'var(--t-bg)' }}
-        >
-          <div className="text-5xl select-none leading-none" style={{ color: 'var(--t-gold)', opacity: 0.12, filter: 'drop-shadow(0 0 12px rgba(180,120,30,0.15))' }}>
-            ☯
-          </div>
-
-          <div className="text-center space-y-1">
-            <div className="text-[9px] tracking-[0.3em] font-medium" style={{ color: 'var(--t-gold)' }}>紫微斗数</div>
-            <div className="text-[10px] space-y-0.5" style={{ color: 'var(--t-faint)' }}>
-              <div>命宫 <span style={{ color: 'var(--t-gold)', opacity: 0.7 }}>{BRANCHES[chart.mingGongBranch]}</span></div>
-              <div>身宫 <span className="text-sky-500/70">{BRANCHES[chart.shenGongBranch]}</span></div>
-              <div className="text-[9px]" style={{ color: 'var(--t-gold)', opacity: 0.75 }}>{chart.wuxingJuName}</div>
+        {/* Thiên bàn: thông tin người xem */}
+        <div className="tv-center" style={{ gridRow: '2 / 4', gridColumn: '2 / 4' }}>
+          <div className="tv-center-name">{birthInfo.name?.trim() || 'Lá số tử vi'}</div>
+          <dl className="tv-center-facts">
+            <div><dt>Dương lịch</dt><dd>{solarDate}</dd></div>
+            <div><dt>Âm lịch</dt><dd>{lunarDate}<span className="tv-center-more"> năm</span> {CAN_VI[lunarInfo.yearStem]} {CHI_VI[lunarInfo.yearBranch]}</dd></div>
+            <div><dt>Giờ sinh</dt><dd>{CHI_VI[birthInfo.hour]}</dd></div>
+            <div className="tv-center-wide">
+              <dt>Âm dương</dt>
+              <dd>{(chart.yinYangGender && YIN_YANG_VI[chart.yinYangGender]) || (birthInfo.gender === 'female' ? 'Nữ' : 'Nam')}</dd>
             </div>
-          </div>
+            <div><dt>Cục</dt><dd>{JU_VI[chart.wuxingJuName] || chart.wuxingJuName}</dd></div>
+            <div className="tv-center-wide"><dt>Mệnh tại</dt><dd>{CHI_VI[chart.mingGongBranch]}</dd></div>
+            <div className="tv-center-wide"><dt>Thân tại</dt><dd>{CHI_VI[chart.shenGongBranch]}</dd></div>
+          </dl>
+          {currentDx && (
+            <div className="tv-center-dx">
+              Đại hạn {currentDx.startAge}–{currentDx.endAge}<span className="tv-center-more"> tuổi, cung {palaceVi(currentDx.palaceName)}</span>
+            </div>
+          )}
+        </div>
 
-          {chart.currentDaXianIndex >= 0 && (() => {
-            const dx = chart.daXians[chart.currentDaXianIndex];
-            return (
-              <div className="border border-purple-500/30 rounded-lg px-3 py-1.5 text-center"
-                style={{ background: 'rgba(147,51,234,0.06)' }}>
-                <div className="text-[8px] text-purple-500/80 mb-0.5 tracking-wider">当前大限</div>
-                <div className="text-[12px] text-purple-400 font-medium tabular-nums">{dx.startAge}–{dx.endAge}岁</div>
-                <div className="text-[9px] text-purple-500/60">{dx.palaceName}</div>
-              </div>
-            );
-          })()}
-
-          <div className="text-[8px] text-center leading-relaxed font-mono" style={{ color: 'var(--t-faint)', opacity: 0.75 }}>
-            {chart.lunarInfo.lunarYear}·{chart.lunarInfo.isLeapMonth ? '闰' : ''}
-            {chart.lunarInfo.lunarMonth}·{chart.lunarInfo.lunarDay}
-          </div>
-        </motion.div>
-
-        {/* ── 三方四正 SVG 连线（绝对定位在 grid 内部，受 overflow:hidden 裁切） ── */}
+        {/* Đường nối tam phương tứ chính của cung đang chọn */}
         <AnimatePresence>
           {sanFangBranches !== null && (
             <motion.div
@@ -205,65 +173,27 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.3 }}
-              className="pointer-events-none"
-              style={{
-                position: 'absolute',
-                inset: 0,
-                zIndex: 20,
-              }}
+              transition={{ duration: 0.25 }}
+              className="tv-sanfang"
+              aria-hidden="true"
             >
-              <svg
-                width="100%"
-                height="100%"
-                xmlns="http://www.w3.org/2000/svg"
-                style={{ display: 'block' }}
-              >
+              <svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg">
                 {(() => {
-                  // 三角形（三方）+ 一条直线（对宫）
-                  const p0 = BRANCH_SVG_POS[sanFangBranches[0]]; // 本宫
-                  const p1 = BRANCH_SVG_POS[sanFangBranches[1]]; // 对宫
-                  const p2 = BRANCH_SVG_POS[sanFangBranches[2]]; // 三合1
-                  const p3 = BRANCH_SVG_POS[sanFangBranches[3]]; // 三合2
-                  const dash = "6,5";
-                  const stroke = "rgba(37,99,235,0.55)";
-                  const sw = "1.5";
+                  const p0 = BRANCH_SVG_POS[sanFangBranches[0]];
+                  const p1 = BRANCH_SVG_POS[sanFangBranches[1]];
+                  const p2 = BRANCH_SVG_POS[sanFangBranches[2]];
+                  const p3 = BRANCH_SVG_POS[sanFangBranches[3]];
+                  const seg = (a: number[], b: number[], k: string) => (
+                    <line key={k} x1={`${a[0]}%`} y1={`${a[1]}%`} x2={`${b[0]}%`} y2={`${b[1]}%`} />
+                  );
                   return (
                     <>
-                      {/* 对宫直线：本宫 ↔ 对宫（穿过中心） */}
-                      <line
-                        x1={`${p0[0]}%`} y1={`${p0[1]}%`}
-                        x2={`${p1[0]}%`} y2={`${p1[1]}%`}
-                        stroke={stroke} strokeWidth={sw}
-                        strokeDasharray={dash} strokeLinecap="round"
-                      />
-                      {/* 三合三角形：本宫 → 三合1 → 三合2 → 本宫 */}
-                      <line
-                        x1={`${p0[0]}%`} y1={`${p0[1]}%`}
-                        x2={`${p2[0]}%`} y2={`${p2[1]}%`}
-                        stroke={stroke} strokeWidth={sw}
-                        strokeDasharray={dash} strokeLinecap="round"
-                      />
-                      <line
-                        x1={`${p2[0]}%`} y1={`${p2[1]}%`}
-                        x2={`${p3[0]}%`} y2={`${p3[1]}%`}
-                        stroke={stroke} strokeWidth={sw}
-                        strokeDasharray={dash} strokeLinecap="round"
-                      />
-                      <line
-                        x1={`${p3[0]}%`} y1={`${p3[1]}%`}
-                        x2={`${p0[0]}%`} y2={`${p0[1]}%`}
-                        stroke={stroke} strokeWidth={sw}
-                        strokeDasharray={dash} strokeLinecap="round"
-                      />
-                      {/* 四个宫位中心标记点 */}
+                      {seg(p0, p1, 'xung')}
+                      {seg(p0, p2, 'h1')}
+                      {seg(p2, p3, 'h2')}
+                      {seg(p3, p0, 'h3')}
                       {[p0, p1, p2, p3].map((p, i) => (
-                        <circle
-                          key={i}
-                          cx={`${p[0]}%`} cy={`${p[1]}%`}
-                          r="3"
-                          fill={i === 0 ? 'rgba(37,99,235,0.8)' : 'rgba(37,99,235,0.45)'}
-                        />
+                        <circle key={i} cx={`${p[0]}%`} cy={`${p[1]}%`} r={i === 0 ? 4 : 3} data-main={i === 0 ? '' : undefined} />
                       ))}
                     </>
                   );
@@ -274,25 +204,76 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
         </AnimatePresence>
       </div>
 
-      {/* 图例 */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.7 }}
-        className="mt-3 flex items-center justify-center gap-2 text-[9px] flex-wrap"
-      >
-        {[
-          { h: '化禄', c: 'text-emerald-500 border-emerald-500/30' },
-          { h: '化权', c: 'text-blue-500 border-blue-500/30' },
-          { h: '化科', c: 'text-yellow-500 border-yellow-500/30' },
-          { h: '化忌', c: 'text-red-500 border-red-500/30' },
-        ].map(({ h, c }) => (
-          <span key={h} className={`border px-1.5 py-0.5 rounded-full font-medium ${c}`}>{h}</span>
-        ))}
-        <span className="px-1.5 py-0.5 rounded-full" style={{ color: 'var(--t-faint)', border: '1px solid var(--t-border)' }}>
-          点击宫位看三方四正
-        </span>
-      </motion.div>
+      {/* Chú giải */}
+      <ul className="tv-legend" aria-label="Chú giải màu">
+        <li data-k="major">Chính tinh</li>
+        <li data-k="lucky">Cát tinh</li>
+        <li data-k="sha">Sát tinh</li>
+        <li data-k="loc">Hóa Lộc</li>
+        <li data-k="quyen">Hóa Quyền</li>
+        <li data-k="khoa">Hóa Khoa</li>
+        <li data-k="ky">Hóa Kỵ</li>
+      </ul>
+
+      {/* Cung đang chọn */}
+      {selected ? (
+        <section className="tv-detail" aria-live="polite">
+          <div className="tv-detail-head">
+            <div>
+              <h2>Cung {palaceVi(selected.name)}</h2>
+              <p>{palaceMeaning(selected.name)}</p>
+            </div>
+            {onAskPalace && (
+              <button type="button" className="tv-btn tv-btn-gold" disabled={askBusy} onClick={() => onAskPalace(selected)}>
+                {askBusy ? 'AI đang trả lời…' : 'Hỏi AI về cung này'}
+              </button>
+            )}
+          </div>
+          <dl className="tv-detail-list">
+            <div>
+              <dt>Vị trí</dt>
+              <dd>
+                {CAN_VI[selected.stem]} {CHI_VI[selected.branch]}
+                {selected.daXianAge ? `, đại hạn ${selected.daXianAge[0]}–${selected.daXianAge[1]} tuổi` : ''}
+              </dd>
+            </div>
+            {([
+              ['Chính tinh', 'major'],
+              ['Cát tinh', 'lucky'],
+              ['Sát tinh', 'sha'],
+              ['Sao khác', 'minor'],
+            ] as const).map(([label, type]) => {
+              const list = selected.stars.filter(st => st.type === type);
+              if (type !== 'major' && list.length === 0) return null;
+              return (
+                <div key={type}>
+                  <dt>{label}</dt>
+                  <dd className="tv-detail-stars" data-type={type}>
+                    {list.length === 0 && 'Vô chính diệu (mượn sao cung xung chiếu)'}
+                    {list.map(st => (
+                      <span key={st.name}>
+                        <span>{st.name}</span>
+                        {st.brightnessRaw && BRIGHT_VI[st.brightnessRaw] ? ` (${BRIGHT_VI[st.brightnessRaw]})` : ''}
+                        {st.siHua ? ` hóa ${TU_HOA_VI[st.siHua]}` : ''}
+                      </span>
+                    ))}
+                  </dd>
+                </div>
+              );
+            })}
+            <div>
+              <dt>Tam phương tứ chính</dt>
+              <dd>
+                {palaceVi(palaceMap[(selected.branch + 6) % 12]?.name || '')} (xung chiếu),{' '}
+                {palaceVi(palaceMap[(selected.branch + 4) % 12]?.name || '')},{' '}
+                {palaceVi(palaceMap[(selected.branch + 8) % 12]?.name || '')}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : (
+        <p className="tv-detail-hint">Bấm vào một cung để xem các sao trong cung và tam phương tứ chính.</p>
+      )}
     </div>
   );
 }

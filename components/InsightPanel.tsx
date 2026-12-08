@@ -1,7 +1,8 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import type { ReactNode } from 'react';
 import type { ZiweiChart, Palace } from '@/lib/ziwei/types';
+import { autoPromptLabel } from '@/lib/vi-names';
 import type { TimeView } from './TimeNav';
 
 interface Message {
@@ -18,17 +19,20 @@ interface SelectedSiHua {
 
 interface InsightPanelProps {
   chart: ZiweiChart;
-  selectedPalace?: Palace | null;
+  /** Người xem vừa bấm "Hỏi AI về cung này"; n tăng mỗi lần bấm */
+  ask?: { palace: Palace; n: number } | null;
+  /** Báo cho trang cha biết AI đang trả lời hay đã xong */
+  onBusyChange?: (busy: boolean) => void;
   selectedSiHua?: SelectedSiHua | null;
 }
 
 const TOPICS = [
-  { key: 'overview',     label: '命格' },
-  { key: 'love',        label: '感情' },
-  { key: 'career',      label: '事业' },
-  { key: 'wealth',      label: '财运' },
-  { key: 'health',      label: '健康' },
-  { key: 'personality', label: '性格' },
+  { key: 'overview',     label: 'Mệnh cách' },
+  { key: 'love',        label: 'Tình cảm' },
+  { key: 'career',      label: 'Sự nghiệp' },
+  { key: 'wealth',      label: 'Tài vận' },
+  { key: 'health',      label: 'Sức khỏe' },
+  { key: 'personality', label: 'Tính cách' },
 ] as const;
 
 const TOPIC_PROMPTS: Record<string, string> = {
@@ -144,45 +148,44 @@ const PALACE_ROLES: Record<string, string> = {
   '父母宫': '父母关系、文书契约',
 };
 
-/** Render AI markdown: **【Title】** → gold header, **bold** → strong */
-function AiContent({ text, streaming }: { text: string; streaming?: boolean }) {
-  const lines = text.split('\n');
-  return (
-    <div className="space-y-0.5">
-      {lines.map((line, i) => {
-        const sectionMatch = line.match(/^\*\*【(.+?)】\*\*$/);
-        if (sectionMatch) {
-          return (
-            <div key={i} className="pt-3 pb-0.5 first:pt-0">
-              <span className="text-[11px] font-semibold tracking-wide" style={{ color: 'var(--t-gold)' }}>
-                【{sectionMatch[1]}】
-              </span>
-            </div>
-          );
-        }
-        if (line.trim() === '') return <div key={i} className="h-1" />;
-        const parts = line.split(/\*\*(.+?)\*\*/);
-        return (
-          <div key={i} className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text2)' }}>
-            {parts.map((part, j) =>
-              j % 2 === 0
-                ? part
-                : <strong key={j} className="font-medium" style={{ color: 'var(--t-text)' }}>{part}</strong>
-            )}
-          </div>
-        );
-      })}
-      {streaming && (
-        <span
-          className="inline-block w-1.5 h-3 ml-0.5 animate-pulse rounded-sm align-middle"
-          style={{ background: 'var(--t-gold)', opacity: 0.6 }}
-        />
-      )}
-    </div>
-  );
+/** Chữ đậm **...** trong một dòng */
+function inline(t: string, k: string | number): ReactNode[] {
+  return t.split(/\*\*(.+?)\*\*/).map((part, j) => (j % 2 ? <strong key={`${k}-${j}`}>{part}</strong> : <span key={`${k}-${j}`}>{part}</span>));
 }
 
-export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: InsightPanelProps) {
+/** Câu trả lời của AI: tiêu đề **【...】** hoặc ##, gạch đầu dòng, chữ đậm */
+function AiContent({ text }: { text: string }) {
+  const blocks: ReactNode[] = [];
+  let list: string[] = [];
+  const flush = (k: number | string) => {
+    if (list.length) {
+      blocks.push(<ul key={`ul-${k}`}>{list.map((li, i) => <li key={i}>{inline(li, i)}</li>)}</ul>);
+      list = [];
+    }
+  };
+  text.split('\n').forEach((raw, i) => {
+    const line = raw.trim();
+    const head = line.match(/^\*\*【(.+?)】\*\*:?$/) || line.match(/^#{1,4}\s+(.+)$/) || line.match(/^【(.+?)】$/);
+    const bullet = line.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+    if (head) { flush(i); blocks.push(<h3 key={i}>{head[1].replace(/\*\*/g, '')}</h3>); }
+    else if (bullet) list.push(bullet[1]);
+    else if (!line || /^-{3,}$/.test(line)) flush(i);
+    else { flush(i); blocks.push(<p key={i}>{inline(line.replace(/^\*([^*].*)\*$/, '$1'), i)}</p>); }
+  });
+  flush('end');
+  return <div className="tv-ai-text">{blocks}</div>;
+}
+
+/** Nhãn của câu trả lời cho một yêu cầu tự động (bấm mục, bấm cung) */
+function answerLabel(prompt: string): string {
+  const label = autoPromptLabel(prompt);
+  if (label.startsWith('Tab ')) return label.slice(4);
+  if (label.startsWith('Bấm cung ')) return `Cung ${label.slice(9)}`;
+  if (label === 'Bấm Tứ Hóa') return 'Tứ hóa';
+  return '';
+}
+
+export default function InsightPanel({ chart, ask, onBusyChange, selectedSiHua }: InsightPanelProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -198,14 +201,33 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
 
   // Keep refs in sync
   useEffect(() => { messagesRef.current = messages; }, [messages]);
-  useEffect(() => { loadingRef.current = loading; }, [loading]);
-
-  // Auto-scroll
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    loadingRef.current = loading;
+    onBusyChange?.(loading);
+  }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Khi có lượt mới: đưa đầu câu hỏi / câu trả lời mới lên đầu khung, rồi để người xem tự cuộn theo tốc độ đọc
+  const lastCount = useRef(0);
+  useEffect(() => {
+    const grew = messages.length > lastCount.current;
+    lastCount.current = messages.length;
+    const box = scrollRef.current;
+    if (!grew || !box || box.offsetParent === null) return;
+    const items = box.querySelectorAll<HTMLElement>('[data-msg]');
+    let el = items[items.length - 1];
+    if (!el) return;
+    const prev = items[items.length - 2];
+    if (el.dataset.msg === 'a' && prev?.dataset.msg === 'q') el = prev;
+    const behavior: ScrollBehavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    if (getComputedStyle(box).overflowY !== 'visible') {
+      // Khung tự cuộn (màn rộng): chừa chỗ dưới lượt mới để đầu lượt lên được sát mép trên
+      box.style.setProperty('--tv-room', `${Math.max(0, box.clientHeight - 40)}px`);
+      const target = el;
+      requestAnimationFrame(() => box.scrollTo({ top: target.offsetTop - 12, behavior }));
+    } else if (messages.length > 2) {
+      el.scrollIntoView({ block: 'start', behavior });
     }
-  }, [messages]);
+  }, [messages.length]);
 
   // Auto-generate 命格总览 on mount
   useEffect(() => {
@@ -214,16 +236,20 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
     sendMessage(TOPIC_PROMPTS.overview, true);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Inject palace analysis when palace selected
+  // Người xem bấm "Hỏi AI về cung này"
   useEffect(() => {
-    if (!selectedPalace || selectedPalace.branch === lastPalaceBranch.current) return;
+    const selectedPalace = ask?.palace;
+    if (!selectedPalace || loadingRef.current) return;
+    // Vừa hỏi đúng cung này xong thì không hỏi lại (đỡ tốn lượt): câu trả lời vẫn nằm cuối khung
+    if (selectedPalace.branch === lastPalaceBranch.current) return;
     lastPalaceBranch.current = selectedPalace.branch;
 
     const majorStars = selectedPalace.stars.filter(s => s.type === 'major');
     const starDesc = majorStars.length > 0
       ? majorStars.map(s => `${s.name}${s.siHua ? '化' + s.siHua : ''}`).join('、')
       : '空宫（借对宫）';
-    const role = PALACE_ROLES[selectedPalace.name] ?? '';
+    // Tên cung từ bộ máy có khi không kèm chữ 宫 (财帛 / 财帛宫)
+    const role = PALACE_ROLES[selectedPalace.name] ?? PALACE_ROLES[`${selectedPalace.name}宫`] ?? '';
 
     const prompt = `请重点分析【${selectedPalace.name}】（主管：${role}），该宫主星为${starDesc}，按以下结构输出：
 
@@ -240,7 +266,7 @@ ${selectedPalace.name}在命盘中的意义，以及这种星曜配置的整体�
 基于此宫的具体建议。`;
 
     sendMessage(prompt, true);
-  }, [selectedPalace]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ask?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 注入四化飞化分析
   useEffect(() => {
@@ -289,8 +315,8 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
         body: JSON.stringify({ chart, messages: apiMessages, sessionId: sessionIdRef.current }),
       });
       if (res.status === 404) throw new Error('api-missing');
-      if (!res.ok) throw new Error('请求失败');
-      if (!res.body) throw new Error('无响应流');
+      if (!res.ok) throw new Error('request-failed');
+      if (!res.body) throw new Error('no-stream');
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -319,7 +345,15 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
       }
     } catch (e) {
       const missing = e instanceof Error && e.message === 'api-missing';
-      setMessages(prev => [...prev, { role: 'assistant', content: missing ? '开源版不含 AI 解读接口（/api/interpret），需要你自己实现后才能用，详见 README「快速开始」。排盘本身不需要任何 API Key。' : '解读失败，请稍后重试。' }]);
+      setMessages(prev => {
+        const text = missing
+          ? 'Trang này chưa bật phần luận giải AI.'
+          : 'Chưa lấy được luận giải. Kiểm tra kết nối mạng rồi bấm lại mục bạn muốn xem.';
+        // Nếu ô trả lời còn trống thì điền lỗi vào đó, không tạo thêm ô mới
+        const last = prev[prev.length - 1];
+        if (last && last.role === 'assistant' && !last.content) return [...prev.slice(0, -1), { role: 'assistant', content: text }];
+        return [...prev, { role: 'assistant', content: text }];
+      });
     } finally {
       setLoading(false);
       loadingRef.current = false;
@@ -346,132 +380,76 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
 
   const handleTopicClick = (topicKey: string) => {
     if (loadingRef.current) return;
+    lastPalaceBranch.current = undefined;
     setActiveTopic(topicKey);
     sendMessage(TOPIC_PROMPTS[topicKey], true);
   };
 
   const handleSend = () => {
+    if (input.trim()) lastPalaceBranch.current = undefined;
     sendMessage(input);
   };
 
   return (
-    <div className="flex flex-col h-[min(44rem,80dvh)] min-h-0 min-w-0 rounded-xl overflow-hidden card-glass">
-
-      {/* ── Topic buttons ── */}
-      <div className="flex-shrink-0 px-2 pt-2.5 pb-2" style={{ borderBottom: '1px solid var(--t-border)' }}>
-        <div className="grid grid-cols-6 gap-1">
-          {TOPICS.map(t => {
-            const isActive = activeTopic === t.key;
-            return (
-              <button
-                key={t.key}
-                onClick={() => handleTopicClick(t.key)}
-                disabled={loading}
-                className="py-1.5 text-[10px] font-medium rounded-lg transition-all duration-150 disabled:opacity-40"
-                style={{
-                  background: isActive ? 'rgba(212,168,67,0.12)' : 'transparent',
-                  border: `1px solid ${isActive ? 'rgba(212,168,67,0.3)' : 'var(--t-border)'}`,
-                  color: isActive ? 'var(--t-gold)' : 'var(--t-faint)',
-                }}
-              >
-                {t.label}
-              </button>
-            );
-          })}
+    <section className="tv-ai" aria-label="Luận giải bằng AI">
+      <header className="tv-ai-head">
+        <h2>Luận giải</h2>
+        <p>AI đọc lá số theo hệ phái Nghê Hải Hạ. Mỗi lần bấm một mục là một lượt hỏi.</p>
+        <div className="tv-ai-topics" role="group" aria-label="Chủ đề luận giải">
+          {TOPICS.map(t => (
+            <button
+              key={t.key}
+              type="button"
+              className="tv-ai-topic"
+              aria-pressed={activeTopic === t.key}
+              disabled={loading}
+              onClick={() => handleTopicClick(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
-      </div>
+      </header>
 
-      {/* ── Messages ── */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-4 min-h-0">
-
-        {/* Loading state before first message */}
+      <div ref={scrollRef} className="tv-ai-thread" role="log" aria-live="polite" aria-busy={loading}>
         {messages.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-full text-center">
-            <div className="text-4xl mb-3" style={{ color: 'var(--t-gold)', opacity: 0.1 }}>✦</div>
-            <p className="text-[10px] animate-pulse" style={{ color: 'var(--t-faint)' }}>命格解读生成中…</p>
-          </div>
+          <p className="tv-ai-wait" role="status">Đang luận giải mệnh cách<span className="tv-dots" aria-hidden="true"><i /><i /><i /></span></p>
         )}
 
-        <AnimatePresence initial={false}>
-          {messages.map((msg, i) => {
-            if (msg.role === 'user' && msg.hidden) return null;
-
-            if (msg.role === 'user') {
-              return (
-                <motion.div
-                  key={i}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="flex justify-end"
-                >
-                  <div
-                    className="max-w-[85%] rounded-xl px-3 py-2 text-[11px]"
-                    style={{
-                      background: 'rgba(212,168,67,0.08)',
-                      border: '1px solid rgba(212,168,67,0.18)',
-                      color: 'var(--t-gold)',
-                    }}
-                  >
-                    {msg.content}
-                  </div>
-                </motion.div>
-              );
-            }
-
-            // Assistant message
-            const isLastMsg = i === messages.length - 1;
-            return (
-              <motion.div
-                key={i}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-              >
-                <div
-                  className="text-[9px] tracking-widest mb-2 flex items-center gap-1.5"
-                  style={{ color: 'var(--t-faint)' }}
-                >
-                  <span style={{ color: 'var(--t-gold)', opacity: 0.4 }}>✦</span>
-                  命理解读
-                </div>
-                <AiContent text={msg.content} streaming={loading && isLastMsg} />
-              </motion.div>
-            );
-          })}
-        </AnimatePresence>
+        {messages.map((msg, i) => {
+          if (msg.role === 'user') {
+            if (msg.hidden) return null;
+            return <div key={i} className="tv-ai-q" data-msg="q">{msg.content}</div>;
+          }
+          const prev = messages[i - 1];
+          const label = prev && prev.role === 'user' && prev.hidden ? answerLabel(prev.content) : '';
+          const waiting = loading && i === messages.length - 1;
+          return (
+            <article key={i} className="tv-ai-a" data-msg="a">
+              {label && <div className="tv-ai-a-label">{label}</div>}
+              {msg.content
+                ? <AiContent text={msg.content} />
+                : <p className="tv-ai-wait" role="status">Đang luận giải<span className="tv-dots" aria-hidden="true"><i /><i /><i /></span></p>}
+              {waiting && msg.content && <span className="tv-ai-caret" aria-hidden="true" />}
+            </article>
+          );
+        })}
       </div>
 
-      {/* ── Input ── */}
-      <div className="flex-shrink-0 px-3 pb-3 pt-2" style={{ borderTop: '1px solid var(--t-border)' }}>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
-            placeholder="继续追问，如：今年适合换工作吗？"
-            disabled={loading}
-            className="flex-1 rounded-lg px-3 py-2 text-[11px] focus:outline-none transition-colors"
-            style={{
-              background: 'var(--t-card)',
-              border: '1px solid var(--t-border)',
-              color: 'var(--t-text)',
-            }}
-          />
-          <button
-            onClick={handleSend}
-            disabled={loading || !input.trim()}
-            className="px-3 py-2 rounded-lg text-[11px] font-medium transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-            style={{
-              background: 'rgba(212,168,67,0.15)',
-              border: '1px solid rgba(212,168,67,0.25)',
-              color: 'var(--t-gold)',
-            }}
-          >
-            {loading ? '…' : '追问'}
-          </button>
-        </div>
-      </div>
-
-    </div>
+      <form className="tv-ai-ask" onSubmit={e => { e.preventDefault(); handleSend(); }}>
+        <input
+          type="text"
+          className="tv-input"
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          placeholder="Hỏi thêm, ví dụ: Năm nay có nên đổi việc không?"
+          aria-label="Câu hỏi cho AI"
+          maxLength={500}
+          disabled={loading}
+        />
+        <button type="submit" className="tv-btn tv-btn-gold" disabled={loading || !input.trim()}>Hỏi</button>
+      </form>
+      <p className="tv-ai-foot">Nội dung luận giải chỉ để tham khảo.</p>
+    </section>
   );
 }

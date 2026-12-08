@@ -1,11 +1,10 @@
 'use client';
-import { useState, useMemo, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useState, useEffect, type ReactNode } from 'react';
 import type { BirthInfo } from '@/lib/ziwei/types';
-import { SHICHEN } from '@/lib/ziwei/constants';
-import { useTheme } from '@/components/ThemeProvider';
 import { VN_PROVINCES as PROVINCES } from '@/lib/ziwei/cities-vn';
 import { formToBirthInfo, formToTrueSolarTime } from '@/lib/ziwei/share';
+import { CHI_VI, CHI_RANGE } from '@/lib/vi-names';
+import HourBoard from '@/components/HourBoard';
 
 export interface BirthFormState {
   name: string;
@@ -26,29 +25,28 @@ interface BirthFormProps {
   loading?: boolean;
   initialData?: Partial<BirthFormState>;
   onFormSave?: (data: BirthFormState) => void;
-  /** 隐藏内部「立即起盘」按钮（合盘等场景由父级统一触发） */
+  /** Ẩn nút "Lập lá số" (khi trang cha tự gọi) */
   hideSubmit?: boolean;
+  /** Phần mở đầu đặt phía trên form (tiêu đề, lời dẫn) */
+  intro?: ReactNode;
 }
 
-const SHICHEN_NAMES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
+const THIS_YEAR = 2026;
 
-/** 检查日期是否合法 */
+/** Ngày có thật trên lịch không */
 function isValidDate(y: number, m: number, d: number): boolean {
   if (!y || !m || !d) return false;
   const date = new Date(y, m - 1, d);
   return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
 }
 
-export default function BirthForm({ onSubmit, loading, initialData, onFormSave, hideSubmit }: BirthFormProps) {
-  const { theme } = useTheme();
-  const isDark = theme === 'dark';
-
+export default function BirthForm({ onSubmit, loading, initialData, onFormSave, hideSubmit, intro }: BirthFormProps) {
   const [form, setForm] = useState<BirthFormState>({
     name: initialData?.name ?? '',
     year: initialData?.year ?? '',
     month: initialData?.month ?? '',
     day: initialData?.day ?? '',
-    clockHour: initialData?.clockHour ?? '8',
+    clockHour: initialData?.clockHour ?? '',
     clockMinute: initialData?.clockMinute ?? '0',
     unknownTime: initialData?.unknownTime ?? false,
     province: initialData?.province ?? '',
@@ -56,72 +54,48 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
     longitude: initialData?.longitude ?? 105.85,
     gender: initialData?.gender ?? 'male',
   });
-
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
 
-  // 表单状态变化时实时同步给父级（合盘等场景下父级靠这个收集双方数据）
+  // Báo trạng thái form cho trang cha mỗi khi đổi
   useEffect(() => {
     onFormSave?.({ ...form });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form]);
 
-  const cityList = useMemo(() => {
-    const prov = PROVINCES.find(p => p.name === form.province);
-    return prov ? prov.cities : [];
-  }, [form.province]);
-
   const solarTime = formToTrueSolarTime(form);
-  const branch = form.unknownTime ? 0 : solarTime.branch;
+  // Không đặt sẵn giờ nào: sai giờ là sai cả lá số, nên người xem phải tự chọn (hoặc báo không rõ giờ)
+  const hourChosen = form.clockHour !== '';
+  const branch = form.unknownTime ? 0 : hourChosen ? solarTime.branch : null;
   const offsetMin = Math.round(solarTime.totalCorrectionMinutes);
-  const shichenInfo = SHICHEN[branch];
 
-  // ─── 校验逻辑 ───────────────────────────────────────────
+  // ─── Kiểm tra dữ liệu ───
   const y = parseInt(form.year) || 0;
   const m = parseInt(form.month) || 0;
   const d = parseInt(form.day) || 0;
-
   const errors = {
-    year: !form.year ? '请选择出生年份'
-      : y < 1900 || y > 2026 ? '年份范围：1900–2026'
+    day: !form.day ? 'Chọn ngày sinh.'
+      : form.year && form.month && !isValidDate(y, m, d) ? `Tháng ${m} năm ${y} không có ngày ${d}. Chọn lại ngày.`
       : '',
-    month: !form.month ? '请选择月份' : '',
-    day: !form.day ? '请选择日期'
-      : form.year && form.month && !isValidDate(y, m, d) ? `${m}月没有${d}日`
+    month: !form.month ? 'Chọn tháng sinh.' : '',
+    year: !form.year ? 'Chọn năm sinh.'
+      : y < 1900 || y > THIS_YEAR ? `Năm sinh phải từ 1900 đến ${THIS_YEAR}.`
       : '',
+    hour: !form.unknownTime && !hourChosen ? 'Chọn giờ sinh, hoặc đánh dấu "Không rõ giờ sinh".' : '',
   };
   const hasError = Object.values(errors).some(Boolean);
-
-  // ─── 完成度（用于进度条） ────────────────────────────────
-  const steps = [
-    !!form.year && !!form.month && !!form.day && !errors.year && !errors.month && !errors.day,
-    !!form.province && !!form.city,
-    form.unknownTime || (!!form.clockHour && !!form.clockMinute),
-    true, // 性别有默认值
-  ];
-  const completedSteps = steps.filter(Boolean).length;
-
-  // ─── Summary chip：全部必填完成后显示 ───────────────────
-  const showSummary = steps[0] && steps[2] && !hasError;
-  const summaryText = showSummary
-    ? [
-        `${y}年${m}月${d}日`,
-        form.city || (form.province ? form.province : ''),
-        form.unknownTime ? '时辰不详' : `${SHICHEN_NAMES[branch]}时`,
-        form.gender === 'male' ? '男' : '女',
-      ].filter(Boolean).join(' · ')
-    : '';
+  const showErr = (field: string) => touched[field] || submitAttempted;
+  const dateError = (['day', 'month', 'year'] as const).map(f => (showErr(f) ? errors[f] : '')).find(Boolean) || '';
+  const hourError = submitAttempted ? errors.hour : '';
 
   const handleProvince = (prov: string) => {
-    const provData = PROVINCES.find(p => p.name === prov);
-    const firstCity = provData?.cities[0];
-    setForm({ ...form, province: prov, city: firstCity?.name || '', longitude: firstCity?.longitude ?? 105.85 });
+    const first = PROVINCES.find(p => p.name === prov)?.cities[0];
+    setForm({ ...form, province: prov, city: first?.name || '', longitude: first?.longitude ?? 105.85 });
   };
 
-  const handleCity = (cityName: string) => {
-    const prov = PROVINCES.find(p => p.name === form.province);
-    const cityData = prov?.cities.find(c => c.name === cityName);
-    setForm({ ...form, city: cityName, longitude: cityData?.longitude ?? 105.85 });
+  /** Chọn giờ theo tên chi: lấy giữa khung giờ (Thìn là 08:00) để không lệch sang giờ khác khi chỉnh giờ mặt trời */
+  const pickBranch = (b: number) => {
+    setForm({ ...form, unknownTime: false, clockHour: String((b * 2) % 24), clockMinute: '0' });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -130,353 +104,201 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
     setTouched({ year: true, month: true, day: true });
     if (hasError) return;
     onFormSave?.({ ...form });
-    // 统一走 lib/ziwei/share.ts 的转换：它负责晚子时换日（23:00–23:59 按次日排盘）。
-    // 在这里手拼 BirthInfo 会绕过这条规则，使 /chart 与 /heming 对同一份输入排出相差一天的盘。
+    // Đi qua formToBirthInfo: hàm này lo quy tắc giờ Tý muộn (23:00–23:59 tính sang ngày hôm sau)
     onSubmit(formToBirthInfo(form));
   };
 
-  // ─── 样式变量 ────────────────────────────────────────────
-  const bg = isDark ? 'rgba(8,16,40,0.85)' : 'rgba(255,255,255,0.92)';
-  const border = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(200,160,60,0.2)';
-  // 暗色模式标签提亮：从 rgba(74,112,144,1) → rgba(180,200,225,0.9)
-  const labelClr = isDark ? 'rgba(180,200,225,0.9)' : 'rgba(120,80,10,0.55)';
-  const inputBg = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,252,240,0.8)';
-  const inputBorder = isDark ? 'rgba(255,255,255,0.18)' : 'rgba(200,160,60,0.25)';
-  // 输入文字提亮：从 #c8d8f0 → #e8eef8
-  const inputClr = isDark ? '#e8eef8' : '#2a1a00';
-  const focusBorder = isDark ? 'rgba(212,168,67,0.5)' : 'rgba(180,120,20,0.5)';
-  const errorClr = isDark ? '#f87171' : '#dc2626';
-  const panelBg = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(255,250,235,0.7)';
-  const panelBorder = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(200,160,60,0.2)';
-  const goldText = isDark ? '#d4a843' : '#7a5008';
-  const summaryBg = isDark ? 'rgba(37,99,235,0.12)' : 'rgba(37,99,235,0.07)';
-  const summaryBorder = isDark ? 'rgba(37,99,235,0.35)' : 'rgba(37,99,235,0.25)';
-  const summaryClr = isDark ? 'rgba(147,197,253,0.9)' : 'rgba(37,99,235,0.85)';
-
-  const inputStyle = {
-    background: inputBg,
-    border: `1px solid ${inputBorder}`,
-    color: inputClr,
-    borderRadius: '14px',
-    padding: '10px 14px',
-    fontSize: '13px',
-    width: '100%',
-    outline: 'none',
-    transition: 'border-color 0.2s',
-  } as React.CSSProperties;
-
-  const errorInputStyle = { ...inputStyle, borderColor: errorClr };
-
-  function FieldError({ msg }: { msg: string }) {
-    return (
-      <AnimatePresence>
-        {msg && (
-          <motion.p
-            initial={{ opacity: 0, y: -4, height: 0 }}
-            animate={{ opacity: 1, y: 0, height: 'auto' }}
-            exit={{ opacity: 0, y: -4, height: 0 }}
-            transition={{ duration: 0.18 }}
-            style={{ color: errorClr, fontSize: '11px', marginTop: '4px' }}
-          >
-            ✕ {msg}
-          </motion.p>
-        )}
-      </AnimatePresence>
-    );
-  }
-
-  const showErr = (field: string) => touched[field] || submitAttempted;
+  const dateFilled = !!form.day && !!form.month && !!form.year && !errors.day && !errors.month && !errors.year;
+  const boardLines = [
+    form.name.trim(),
+    dateFilled ? `${d}/${m}/${y}` : '',
+    form.province,
+  ].filter(Boolean);
 
   return (
-    <motion.form
-      onSubmit={handleSubmit}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5 }}
-      style={{ background: bg, border: `1px solid ${border}`, borderRadius: '24px', padding: '28px', backdropFilter: 'blur(20px)' }}
-    >
-      {/* 标题 */}
-      <h3 style={{ color: goldText, fontSize: '12px', letterSpacing: '0.4em', textAlign: 'center', marginBottom: '20px', fontWeight: 500 }}>
-        ── 输入生辰八字 ──
-      </h3>
-
-      {/* ── 进度条 ── */}
-      <div style={{ display: 'flex', gap: '4px', marginBottom: '20px' }}>
-        {steps.map((done, i) => (
-          <motion.div
-            key={i}
-            animate={{ background: done ? (isDark ? '#d4a843' : '#b07820') : (isDark ? 'rgba(255,255,255,0.08)' : 'rgba(200,160,60,0.15)') }}
-            transition={{ duration: 0.3 }}
-            style={{ flex: 1, height: '2px', borderRadius: '2px' }}
-          />
-        ))}
-      </div>
-
-      {/* ── 姓名 ── */}
-      <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>姓名（可选）</label>
-        <input
-          type="text"
-          placeholder="请输入姓名"
-          value={form.name}
-          onChange={e => setForm({ ...form, name: e.target.value })}
-          style={inputStyle}
-          onFocus={e => { e.target.style.borderColor = focusBorder; }}
-          onBlur={e => { e.target.style.borderColor = inputBorder; }}
-        />
-      </div>
-
-      {/* ── 出生日期 ── */}
-      <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>出生日期（公历）</label>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
-          <div>
-            <select
-              value={form.year}
-              onChange={e => { setForm({ ...form, year: e.target.value }); setTouched(t => ({ ...t, year: true })); }}
-              style={showErr('year') && errors.year ? errorInputStyle : inputStyle}
-              required
-            >
-              <option value="">年份</option>
-              {Array.from({ length: 127 }, (_, i) => 2026 - i).map(yr => (
-                <option key={yr} value={String(yr)}>{yr}</option>
-              ))}
-            </select>
-            <FieldError msg={showErr('year') ? errors.year : ''} />
-          </div>
-          <div>
-            <select
-              value={form.month}
-              onChange={e => { setForm({ ...form, month: e.target.value }); setTouched(t => ({ ...t, month: true })); }}
-              style={showErr('month') && errors.month ? errorInputStyle : inputStyle}
-              required
-            >
-              <option value="">月份</option>
-              {Array.from({ length: 12 }, (_, i) => i + 1).map(mo => (
-                <option key={mo} value={String(mo)}>{mo} 月</option>
-              ))}
-            </select>
-            <FieldError msg={showErr('month') ? errors.month : ''} />
-          </div>
-          <div>
-            <select
-              value={form.day}
-              onChange={e => { setForm({ ...form, day: e.target.value }); setTouched(t => ({ ...t, day: true })); }}
-              style={showErr('day') && errors.day ? errorInputStyle : inputStyle}
-              required
-            >
-              <option value="">日期</option>
-              {Array.from({ length: 31 }, (_, i) => i + 1).map(dy => (
-                <option key={dy} value={String(dy)}>{dy} 日</option>
-              ))}
-            </select>
-            <FieldError msg={showErr('day') ? errors.day : ''} />
-          </div>
-        </div>
-      </div>
-
-      {/* ── 出生地点 ── */}
-      <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>Nơi sinh (để chỉnh giờ mặt trời thực)</label>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-          <select
-            value={form.province}
-            onChange={e => handleProvince(e.target.value)}
-            style={inputStyle}
-            onFocus={e => { e.target.style.borderColor = focusBorder; }}
-            onBlur={e => { e.target.style.borderColor = inputBorder; }}
-          >
-            <option value="">Tỉnh / thành phố</option>
-            {PROVINCES.map(p => (
-              <option key={p.name} value={p.name}>{p.name}</option>
-            ))}
-          </select>
-          <select
-            value={form.city}
-            onChange={e => handleCity(e.target.value)}
-            disabled={!form.province}
-            style={{ ...inputStyle, opacity: form.province ? 1 : 0.45 }}
-            onFocus={e => { e.target.style.borderColor = focusBorder; }}
-            onBlur={e => { e.target.style.borderColor = inputBorder; }}
-          >
-            <option value="">{form.province ? 'Tỉnh lỵ' : 'Chọn tỉnh trước'}</option>
-            {cityList.map(c => (
-              <option key={c.name} value={c.name}>{c.name}</option>
-            ))}
-          </select>
-        </div>
-        <AnimatePresence mode="wait">
-          {form.province ? (
-            <motion.p
-              key="location-info"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              style={{ fontSize: '10px', color: isDark ? 'rgba(180,210,235,0.85)' : 'rgba(100,70,10,0.5)', marginTop: '5px' }}
-            >
-              {form.city || '(chọn tỉnh lỵ)'} · kinh độ {form.longitude.toFixed(1)}°E · chênh lệch {offsetMin > 0 ? '+' : ''}{offsetMin} phút so với giờ Việt Nam{solarTime.dateValid ? ' (gồm phương trình thời gian)' : ''}
-            </motion.p>
-          ) : (
-            <motion.p
-              key="location-hint"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              style={{ fontSize: '10px', color: isDark ? 'rgba(165,185,210,0.7)' : 'rgba(140,100,20,0.45)', marginTop: '5px' }}
-            >
-              * Nên chọn nơi sinh để tự chỉnh sang giờ mặt trời thực (hệ Nghê Hải Hạ dùng giờ mặt trời thực). Không chọn thì dùng nguyên giờ Việt Nam.
-            </motion.p>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* ── 出生时间 ── */}
-      <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>Giờ sinh (giờ Việt Nam)</label>
-        <div style={{ borderRadius: '14px', padding: '12px', background: panelBg, border: `1px solid ${panelBorder}`, opacity: form.unknownTime ? 0.45 : 1, pointerEvents: form.unknownTime ? 'none' : 'auto', transition: 'opacity 0.2s' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
-            <select
-              value={form.clockHour}
-              onChange={e => setForm({ ...form, clockHour: e.target.value })}
-              style={inputStyle}
-            >
-              {Array.from({ length: 24 }, (_, i) => i).map(h => (
-                <option key={h} value={String(h)}>{h.toString().padStart(2, '0')} 时</option>
-              ))}
-            </select>
-            <select
-              value={form.clockMinute}
-              onChange={e => setForm({ ...form, clockMinute: e.target.value })}
-              style={inputStyle}
-            >
-              {Array.from({ length: 60 }, (_, i) => i).map(min => (
-                <option key={min} value={String(min)}>{min.toString().padStart(2, '0')} 分</option>
-              ))}
-            </select>
-          </div>
-          {/* 真太阳时结果 */}
-          <div style={{ textAlign: 'center', padding: '4px 0' }}>
-            <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)' }}>真太阳时 → </span>
-            <span style={{ fontSize: '15px', color: goldText, fontWeight: 600, letterSpacing: '0.08em' }}>
-              {SHICHEN_NAMES[branch]}时
-            </span>
-            {shichenInfo && (
-              <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)', marginLeft: '4px' }}>
-                （{shichenInfo.range}）
-              </span>
-            )}
-          </div>
-        </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: '7px', marginTop: '8px', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={form.unknownTime}
-            onChange={e => setForm({ ...form, unknownTime: e.target.checked })}
-            style={{ width: '14px', height: '14px', borderRadius: '4px', cursor: 'pointer' }}
-          />
-          <span style={{ fontSize: '10px', color: isDark ? 'rgba(165,185,210,0.7)' : 'rgba(140,100,20,0.45)' }}>
-            不知道出生时间，以子时（23:00–01:00）起盘
-          </span>
-        </label>
-      </div>
-
-      {/* ── 性别 ── */}
-      <div style={{ marginBottom: '20px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>性别</label>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          {(['male', 'female'] as const).map(g => {
-            const active = form.gender === g;
-            const isMale = g === 'male';
-            const accent = isMale ? '37,99,235' : '225,29,72';
-            return (
-              <motion.button
-                key={g}
-                type="button"
-                onClick={() => setForm({ ...form, gender: g })}
-                whileTap={{ scale: 0.97 }}
-                style={{
-                  flex: 1,
-                  padding: '11px',
-                  borderRadius: '14px',
-                  fontSize: '13px',
-                  fontWeight: 500,
-                  border: `1px solid ${active ? `rgba(${accent},0.6)` : inputBorder}`,
-                  background: active ? `rgba(${accent},0.08)` : inputBg,
-                  color: active ? `rgba(${accent},0.9)` : (isDark ? 'rgba(190,205,225,0.7)' : 'rgba(100,80,40,0.4)'),
-                  transition: 'all 0.2s',
-                  cursor: 'pointer',
-                }}
-              >
-                {isMale ? '♂ 男' : '♀ 女'}
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* ── 确认信息 Summary Chip ── */}
-      <AnimatePresence>
-        {showSummary && (
-          <motion.div
-            initial={{ opacity: 0, y: -8, height: 0, marginBottom: 0 }}
-            animate={{ opacity: 1, y: 0, height: 'auto', marginBottom: 12 }}
-            exit={{ opacity: 0, y: -8, height: 0, marginBottom: 0 }}
-            transition={{ duration: 0.25, ease: 'easeOut' }}
-          >
-            <div style={{
-              background: summaryBg,
-              border: `1px solid ${summaryBorder}`,
-              borderRadius: '12px',
-              padding: '9px 14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-            }}>
-              <span style={{ fontSize: '12px', color: summaryClr }}>✓</span>
-              <span style={{ fontSize: '11px', color: summaryClr, letterSpacing: '0.03em', flex: 1 }}>
-                {summaryText}
-              </span>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ── 提交按钮 ── */}
-      {!hideSubmit && <motion.button
-        type="submit"
-        disabled={loading}
-        whileHover={loading ? {} : { scale: 1.01 }}
-        whileTap={loading ? {} : { scale: 0.98 }}
-        style={{
-          width: '100%',
-          padding: '14px',
-          borderRadius: '16px',
-          fontSize: '13px',
-          fontWeight: 600,
-          letterSpacing: '0.15em',
-          border: 'none',
-          cursor: loading ? 'not-allowed' : 'pointer',
-          background: loading
-            ? (isDark ? 'rgba(212,168,67,0.15)' : 'rgba(180,120,20,0.15)')
-            : (isDark
-              ? 'linear-gradient(135deg, rgba(180,130,40,0.9), rgba(240,200,80,0.9))'
-              : 'linear-gradient(135deg, #9a6210, #c88020)'),
-          color: loading ? (isDark ? 'rgba(212,168,67,0.4)' : 'rgba(120,80,10,0.4)') : (isDark ? '#08080a' : '#fff8e8'),
-          boxShadow: loading ? 'none' : (isDark ? '0 4px 20px rgba(212,168,67,0.2)' : '0 4px 16px rgba(140,100,20,0.25)'),
-          transition: 'all 0.2s',
-        }}
-      >
-        {loading ? (
-          <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-            <motion.span
-              animate={{ rotate: 360 }}
-              transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-              style={{ display: 'inline-block', width: '12px', height: '12px', border: '2px solid currentColor', borderTopColor: 'transparent', borderRadius: '50%' }}
+    <div className="tv-start">
+      <div className="tv-start-main">
+        {intro}
+        <form className="tv-form" onSubmit={handleSubmit} noValidate>
+          <div className="tv-field">
+            <label htmlFor="bf-name">Họ tên <span className="tv-opt">(không bắt buộc)</span></label>
+            <input
+              id="bf-name"
+              className="tv-input"
+              type="text"
+              placeholder="Nhập họ tên"
+              autoComplete="name"
+              maxLength={60}
+              value={form.name}
+              onChange={e => setForm({ ...form, name: e.target.value })}
             />
-            紫微起盘中…
-          </span>
-        ) : '立即起盘 · 解命运密码'}
-      </motion.button>}
-    </motion.form>
+          </div>
+
+          <fieldset className="tv-field">
+            <legend>Ngày sinh <span className="tv-opt">(dương lịch)</span></legend>
+            <div className="tv-row-3">
+              <select
+                className="tv-input"
+                aria-label="Ngày sinh"
+                aria-invalid={!!(showErr('day') && errors.day)}
+                aria-describedby={dateError ? 'bf-date-err' : undefined}
+                value={form.day}
+                onChange={e => { setForm({ ...form, day: e.target.value }); setTouched(t => ({ ...t, day: true })); }}
+              >
+                <option value="">Ngày</option>
+                {Array.from({ length: 31 }, (_, i) => i + 1).map(dy => (
+                  <option key={dy} value={String(dy)}>{dy}</option>
+                ))}
+              </select>
+              <select
+                className="tv-input"
+                aria-label="Tháng sinh"
+                aria-invalid={!!(showErr('month') && errors.month)}
+                aria-describedby={dateError ? 'bf-date-err' : undefined}
+                value={form.month}
+                onChange={e => { setForm({ ...form, month: e.target.value }); setTouched(t => ({ ...t, month: true })); }}
+              >
+                <option value="">Tháng</option>
+                {Array.from({ length: 12 }, (_, i) => i + 1).map(mo => (
+                  <option key={mo} value={String(mo)}>Tháng {mo}</option>
+                ))}
+              </select>
+              <select
+                className="tv-input"
+                aria-label="Năm sinh"
+                aria-invalid={!!(showErr('year') && errors.year)}
+                aria-describedby={dateError ? 'bf-date-err' : undefined}
+                value={form.year}
+                onChange={e => { setForm({ ...form, year: e.target.value }); setTouched(t => ({ ...t, year: true })); }}
+              >
+                <option value="">Năm</option>
+                {Array.from({ length: THIS_YEAR - 1899 }, (_, i) => THIS_YEAR - i).map(yr => (
+                  <option key={yr} value={String(yr)}>{yr}</option>
+                ))}
+              </select>
+            </div>
+            {dateError && <p id="bf-date-err" className="tv-error" role="alert">{dateError}</p>}
+          </fieldset>
+
+          <div className="tv-field">
+            <label htmlFor="bf-place">Nơi sinh <span className="tv-opt">(không bắt buộc)</span></label>
+            <select id="bf-place" className="tv-input" value={form.province} onChange={e => handleProvince(e.target.value)}>
+              <option value="">Chọn tỉnh, thành phố</option>
+              {PROVINCES.map(p => (
+                <option key={p.name} value={p.name}>{p.name}</option>
+              ))}
+            </select>
+            <p className="tv-hint">
+              {form.province
+                ? `Kinh độ ${form.longitude.toFixed(1)}° Đông: giờ mặt trời thực lệch ${offsetMin > 0 ? '+' : ''}${offsetMin} phút so với giờ đồng hồ.`
+                : 'Có nơi sinh thì giờ sinh được chỉnh sang giờ mặt trời thực, lá số chính xác hơn.'}
+            </p>
+          </div>
+
+          <fieldset className="tv-field">
+            <legend>Giờ sinh <span className="tv-opt">(giờ Việt Nam)</span></legend>
+            <div className="tv-row-2" data-off={form.unknownTime ? '' : undefined}>
+              <select
+                className="tv-input"
+                aria-label="Giờ"
+                aria-invalid={!!hourError}
+                aria-describedby={hourError ? 'bf-hour-err' : undefined}
+                disabled={form.unknownTime}
+                value={form.clockHour}
+                onChange={e => setForm({ ...form, clockHour: e.target.value })}
+              >
+                <option value="">Giờ</option>
+                {Array.from({ length: 24 }, (_, i) => i).map(h => (
+                  <option key={h} value={String(h)}>{h.toString().padStart(2, '0')} giờ</option>
+                ))}
+              </select>
+              <select
+                className="tv-input"
+                aria-label="Phút"
+                disabled={form.unknownTime}
+                value={form.clockMinute}
+                onChange={e => setForm({ ...form, clockMinute: e.target.value })}
+              >
+                {Array.from({ length: 60 }, (_, i) => i).map(min => (
+                  <option key={min} value={String(min)}>{min.toString().padStart(2, '0')} phút</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Màn hẹp: chọn nhanh theo tên giờ (màn rộng dùng khung lá số bên cạnh) */}
+            <div className="tv-chips" role="group" aria-label="Chọn nhanh theo tên giờ">
+              {CHI_VI.map((name, b) => (
+                <button
+                  key={name}
+                  type="button"
+                  className="tv-chip"
+                  aria-pressed={b === branch && !form.unknownTime}
+                  onClick={() => pickBranch(b)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+
+            <p className="tv-hint tv-hour-result" aria-live="polite">
+              {form.unknownTime
+                ? 'Lá số sẽ lập theo giờ Tý.'
+                : branch === null
+                  ? 'Chọn theo đồng hồ, hoặc bấm tên giờ nếu bạn chỉ nhớ sinh giờ nào (Tý, Sửu, Dần…).'
+                  : <>Giờ sinh tính ra: <strong>giờ {CHI_VI[branch]}</strong> ({CHI_RANGE[branch]}).</>}
+            </p>
+            {hourError && <p id="bf-hour-err" className="tv-error" role="alert">{hourError}</p>}
+
+            <label className="tv-check">
+              <input
+                type="checkbox"
+                checked={form.unknownTime}
+                onChange={e => setForm({ ...form, unknownTime: e.target.checked })}
+              />
+              <span>Không rõ giờ sinh</span>
+            </label>
+          </fieldset>
+
+          <fieldset className="tv-field">
+            <legend>Giới tính</legend>
+            <div className="tv-seg" role="radiogroup" aria-label="Giới tính">
+              {(['male', 'female'] as const).map(g => (
+                <button
+                  key={g}
+                  type="button"
+                  role="radio"
+                  aria-checked={form.gender === g}
+                  className="tv-seg-btn"
+                  tabIndex={form.gender === g ? 0 : -1}
+                  onClick={() => setForm({ ...form, gender: g })}
+                  onKeyDown={e => {
+                    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                    e.preventDefault();
+                    const other = g === 'male' ? 'female' : 'male';
+                    setForm({ ...form, gender: other });
+                    const sib = e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-g="${other}"]`);
+                    sib?.focus();
+                  }}
+                  data-g={g}
+                >
+                  {g === 'male' ? 'Nam' : 'Nữ'}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          {!hideSubmit && (
+            <button type="submit" className="tv-submit" disabled={loading}>
+              {loading ? 'Đang lập lá số…' : 'Lập lá số'}
+            </button>
+          )}
+        </form>
+      </div>
+
+      <aside className="tv-start-side">
+        <HourBoard branch={branch} unknown={form.unknownTime} onPick={pickBranch} lines={boardLines} />
+        <p className="tv-board-caption">Bấm vào một ô để chọn giờ sinh theo tên giờ.</p>
+      </aside>
+    </div>
   );
 }
