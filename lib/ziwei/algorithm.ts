@@ -4,7 +4,8 @@
  */
 
 import { astro } from 'iztro';
-import { Solar, LunarMonth } from 'lunar-javascript';
+import { Solar, Lunar, LunarMonth } from 'lunar-javascript';
+import { solarToLunarVN } from './lunar-vn';
 import type { BirthInfo, LunarInfo, Star, Palace, DaXian, DaXianSiHua, ZiweiChart } from './types';
 import { BRANCHES, STEMS } from './constants';
 import { schoolStarBrightness, type BrightnessSchool } from './school-data';
@@ -149,15 +150,16 @@ export function resolveEffectiveLunarDate(
       `leapMonth policy must be one of 'split' | 'next-month' | 'prev-month' | 'origin-month'; received ${String(policy)}`,
     );
   }
-  const lunar = Solar.fromYmd(year, month, day).getLunar();
-  const rawLunarMonth = Number(lunar.getMonth());
-  const rawLunarDay = Number(lunar.getDay());
-  const isRawLeapMonth = rawLunarMonth < 0;
-  const absoluteMonth = Math.abs(rawLunarMonth);
+  // Âm lịch Việt Nam (UTC+7), không dùng lịch Trung Quốc của lunar-javascript
+  const vn = solarToLunarVN(day, month, year);
+  const rawLunarMonth = vn.isLeap ? -vn.month : vn.month;
+  const rawLunarDay = vn.day;
+  const isRawLeapMonth = vn.isLeap;
+  const absoluteMonth = vn.month;
 
   if (!isRawLeapMonth) {
     return {
-      lunarYear: Number(lunar.getYear()),
+      lunarYear: vn.year,
       lunarMonth: absoluteMonth,
       lunarDay: rawLunarDay,
       isLeapMonth: false,
@@ -166,7 +168,7 @@ export function resolveEffectiveLunarDate(
     };
   }
 
-  let lunarYear = Number(lunar.getYear());
+  let lunarYear = vn.year;
   let lunarMonth = absoluteMonth;
   let isLeapMonth = false;
 
@@ -186,7 +188,8 @@ export function resolveEffectiveLunarDate(
   }
 
   let lunarDay = rawLunarDay;
-  try {
+  // Kiểu "chia đôi tháng nhuận" giữ nguyên số ngày như iztro vẫn làm; các kiểu khác cắt theo độ dài tháng
+  if (policy !== 'split') try {
     const monthKey = isLeapMonth ? -lunarMonth : lunarMonth;
     const dayCount = LunarMonth.fromYm(lunarYear, monthKey)?.getDayCount?.();
     if (typeof dayCount === 'number' && dayCount > 0 && lunarDay > dayCount) lunarDay = dayCount;
@@ -218,8 +221,10 @@ export function getLunarInfo(
   const lu = lunar as any;
   // 紫微斗数排盘年（正月初一换年，与上方 astro.config:yearDivide='normal' 同口径）
   // 注意：节气四柱(下方)用 getEightChar() 精确到立春/节的时刻，八字四柱永远立春换年，跟紫微的"农历年"是两套
-  const yearStem = STEMS.indexOf(lu.getYearGan());
-  const yearBranch = BRANCHES.indexOf(lu.getYearZhi());
+  // Can chi năm theo năm âm lịch Việt Nam (Tết Việt Nam có năm khác Tết Trung Quốc, ví dụ 1985, 2007)
+  const vnYear = solarToLunarVN(day, month, year).year;
+  const yearStem = (((vnYear - 4) % 10) + 10) % 10;
+  const yearBranch = (((vnYear - 4) % 12) + 12) % 12;
   // ★ 节气四柱（年柱/月柱/日柱/时柱）+ 非节气四柱（农历口径月柱）
   let fourPillars: [string, string, string, string] | undefined;
   let fourPillarsLunar: [string, string, string, string] | undefined;
@@ -450,6 +455,27 @@ function applySchoolFuxun(palaces: Palace[]): void {
   pushNatalStar(palaces, fu, '副旬');
 }
 
+/**
+ * iztro chỉ nhận ngày dương lịch và tự đổi sang âm lịch Trung Quốc. Lá số Tử Vi chỉ phụ thuộc
+ * năm can chi, tháng, ngày âm lịch, giờ và giới tính, nên ta tìm một ngày dương lịch mà lịch Trung Quốc
+ * ghi đúng ngày âm lịch Việt Nam cần dùng, rồi đưa ngày đó cho iztro.
+ * Thường là cùng năm; nếu lịch Trung Quốc năm đó không có ngày này (tháng thiếu ngày 30, không có tháng nhuận đó)
+ * thì lấy năm cách 60 năm (cùng can chi). yearShift = năm thay thế − năm thật.
+ */
+function cnProxySolar(lunarYear: number, lunarMonth: number, lunarDay: number, isLeap: boolean): { date: string; yearShift: number } | null {
+  for (const shift of [0, -60, 60, -120, 120]) {
+    const y = lunarYear + shift;
+    if (y < 1901 || y > 2099) continue;
+    try {
+      const count = LunarMonth.fromYm(y, isLeap ? -lunarMonth : lunarMonth)?.getDayCount?.();
+      if (typeof count !== 'number' || count < lunarDay) continue;
+      const solar = Lunar.fromYmd(y, isLeap ? -lunarMonth : lunarMonth, lunarDay).getSolar();
+      return { date: `${solar.getYear()}-${solar.getMonth()}-${solar.getDay()}`, yearShift: shift };
+    } catch { /* thử năm khác */ }
+  }
+  return null;
+}
+
 export function generateChart(
   birthInfo: BirthInfo,
   opts?: { leapMonth?: LunarMonthPolicy },
@@ -482,20 +508,19 @@ export function generateChart(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let astrolabe: any;
+  let yearShift = 0;
 
-  if (leapMode !== 'split' && effectiveLunar.rawLunarMonth < 0) {
-      // 闰月生人 → 按用户选项切换月份归属
-      const lunarDateStr = `${effectiveLunar.lunarYear}-${effectiveLunar.lunarMonth}-${effectiveLunar.lunarDay}`;
-      astrolabe = astro.byLunar(
-        lunarDateStr,
-        hour,
-        iztroGender,
-        effectiveLunar.isLeapMonth,
-        false,
-        'zh-CN',
-      );
+  // Ngày âm lịch Việt Nam cần dùng (đã áp kiểu xử lý tháng nhuận) → ngày dương lịch tương ứng theo lịch Trung Quốc
+  const proxy =
+    cnProxySolar(effectiveLunar.lunarYear, effectiveLunar.lunarMonth, effectiveLunar.lunarDay, effectiveLunar.isLeapMonth)
+    ?? (effectiveLunar.isLeapMonth
+      ? cnProxySolar(effectiveLunar.lunarYear, effectiveLunar.lunarMonth, effectiveLunar.lunarDay, false)
+      : null);
+  if (proxy) {
+    yearShift = proxy.yearShift;
+    astrolabe = astro.bySolar(proxy.date, hour, iztroGender, !effectiveLunar.isLeapMonth, 'zh-CN');
   } else {
-    // 非闰月或 split 模式：直接 bySolar，保持 iztro 的既有行为
+    // Không tìm được (gần như không xảy ra): giữ cách cũ
     astrolabe = astro.bySolar(`${year}-${month}-${day}`, hour, iztroGender, true, 'zh-CN');
   }
 
@@ -589,7 +614,8 @@ export function generateChart(
   let currentAge: number;
   try {
     const horo = (astrolabe as unknown as { horoscope: () => { age: { nominalAge: number } } }).horoscope();
-    currentAge = horo.age.nominalAge;
+    // Nếu phải mượn năm cách 60 năm thì tuổi iztro tính lệch đúng bấy nhiêu năm
+    currentAge = horo.age.nominalAge + yearShift;
   } catch {
     // fallback：iztro 接口异常时回退到虚岁推导
     currentAge = new Date().getFullYear() - year + 1;
