@@ -37,8 +37,28 @@ export interface StoredSession {
   asked: number;
 }
 
+/**
+ * Bản tóm tắt của một phiên, dùng cho trang quản trị (danh sách, tìm kiếm, thống kê).
+ * Đây là chỉ mục dựng từ bản ghi đầy đủ; bản ghi đầy đủ (tv:s:<id>) không bị đụng tới.
+ */
+export interface SessionMeta {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  name?: string;
+  year: number; month: number; day: number; hour: number;
+  gender: 'male' | 'female';
+  province?: string;
+  city?: string;
+  asked: number;
+  mingBranch: number;
+  mingStars: string[];
+  ju: string;
+}
+
 const KEY = (id: string) => `tv:s:${id}`;
 const INDEX = 'tv:sessions';
+const META = 'tv:meta';
 const TTL_SECONDS = 180 * 24 * 3600; // giữ 180 ngày
 const MAX_SESSIONS = 2000;      // quá số này thì xóa phiên cũ nhất
 const MAX_MESSAGES = 80;
@@ -72,6 +92,18 @@ async function pipeline(cmds: (string | number)[][]): Promise<unknown[]> {
   });
 }
 
+function toMeta(s: StoredSession): SessionMeta {
+  return {
+    id: s.id, createdAt: s.createdAt, updatedAt: s.updatedAt,
+    name: s.birth?.name,
+    year: s.birth?.year ?? 0, month: s.birth?.month ?? 0, day: s.birth?.day ?? 0, hour: s.birth?.hour ?? 0,
+    gender: s.birth?.gender === 'female' ? 'female' : 'male',
+    province: s.birth?.province, city: s.birth?.city,
+    asked: s.asked ?? (s.messages || []).filter(m => m.role === 'user' && !m.hidden).length,
+    mingBranch: s.chart?.mingBranch ?? 0, mingStars: s.chart?.mingStars ?? [], ju: s.chart?.ju ?? '',
+  };
+}
+
 function parse(raw: unknown): StoredSession | null {
   if (typeof raw !== 'string') return null;
   try { return JSON.parse(raw) as StoredSession; } catch { return null; }
@@ -101,10 +133,11 @@ export async function saveSession(input: Omit<StoredSession, 'createdAt' | 'upda
       ['SET', KEY(input.id), JSON.stringify(session), 'EX', TTL_SECONDS],
       ['ZADD', INDEX, now, input.id],
       ['ZRANGE', INDEX, 0, -(MAX_SESSIONS + 1)],
+      ['HSET', META, input.id, JSON.stringify(toMeta(session))],
     ]);
     const stale = (res[2] as string[] | null) || [];
     if (stale.length) {
-      await pipeline([['DEL', ...stale.map(KEY)], ['ZREM', INDEX, ...stale]]);
+      await pipeline([['DEL', ...stale.map(KEY)], ['ZREM', INDEX, ...stale], ['HDEL', META, ...stale]]);
     }
   } catch (e) {
     console.error('[store] save failed', e instanceof Error ? e.message : e);
@@ -125,4 +158,46 @@ export async function getSession(id: string): Promise<StoredSession | null> {
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
   const [raw] = await pipeline([['GET', KEY(id)]]);
   return parse(raw);
+}
+
+/**
+ * Toàn bộ bản tóm tắt, mới nhất trước. Chỉ đọc bản ghi đầy đủ và GHI THÊM vào chỉ mục tv:meta;
+ * không sửa, không xóa bản ghi phiên nào. Phiên lưu từ trước khi có chỉ mục được bổ sung dần
+ * (tối đa 240 phiên mỗi lần tải trang); `pending` là số phiên còn chờ.
+ */
+export async function loadIndex(): Promise<{ metas: SessionMeta[]; pending: number }> {
+  const [zflat, hflat] = (await pipeline([
+    ['ZREVRANGE', INDEX, 0, -1, 'WITHSCORES'],
+    ['HGETALL', META],
+  ])) as [string[] | null, string[] | null];
+
+  const order: { id: string; score: number }[] = [];
+  for (let i = 0; i + 1 < (zflat?.length ?? 0); i += 2) order.push({ id: zflat![i], score: Number(zflat![i + 1]) });
+
+  const metaById = new Map<string, SessionMeta>();
+  for (let i = 0; i + 1 < (hflat?.length ?? 0); i += 2) {
+    try { metaById.set(hflat![i], JSON.parse(hflat![i + 1]) as SessionMeta); } catch { /* bỏ qua dòng hỏng */ }
+  }
+
+  // Phiên chưa có tóm tắt, hoặc tóm tắt cũ hơn lần hoạt động cuối
+  let missing = order.filter(o => { const m = metaById.get(o.id); return !m || m.updatedAt < o.score; }).map(o => o.id);
+  const BATCH = 40, MAX_BATCHES = 6;
+  for (let b = 0; b < MAX_BATCHES && missing.length; b++) {
+    const ids = missing.slice(0, BATCH);
+    missing = missing.slice(BATCH);
+    const [raws] = (await pipeline([['MGET', ...ids.map(KEY)]])) as [unknown[]];
+    const writes: (string | number)[] = [];
+    raws.forEach((raw, i) => {
+      const sess = parse(raw);
+      if (!sess) { metaById.delete(ids[i]); return; } // bản ghi đã hết hạn: không hiển thị, không xóa gì
+      const m = toMeta({ ...sess, id: ids[i] });
+      metaById.set(ids[i], m);
+      writes.push(ids[i], JSON.stringify(m));
+    });
+    if (writes.length) await pipeline([['HSET', META, ...writes]]);
+  }
+
+  const pendingSet = new Set(missing);
+  const metas = order.filter(o => !pendingSet.has(o.id)).map(o => metaById.get(o.id)).filter((m): m is SessionMeta => !!m);
+  return { metas, pending: missing.length };
 }
