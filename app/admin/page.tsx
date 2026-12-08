@@ -5,6 +5,7 @@ import { ADMIN_COOKIE, adminConfigured, isAdmin } from '@/lib/admin-auth';
 import { applyFilters, filterQuery, hasFilter, type AdminFilter } from '@/lib/admin-query';
 import { getSession, loadIndex, storeEnabled, type SessionMeta, type StoredSession } from '@/lib/store';
 import { CHI_VI, JU_VI, MAJOR_STAR_VI, autoPromptLabel } from '@/lib/vi-names';
+import { DownloadSelected, SelectAll } from './SelectRows';
 
 /**
  * Trang quản trị: sổ các lá số đã lập (thông tin lá số + hỏi đáp với AI).
@@ -151,6 +152,7 @@ function Detail({ s, back }: { s: StoredSession; back: string }) {
             {s.birth.gender === 'female' ? 'Nữ' : 'Nam'}, sinh ngày {birthDate(s.birth)}, giờ {CHI_VI[s.birth.hour] ?? '?'}
           </p>
         </div>
+        <a href={`/api/admin/export-qa?id=${encodeURIComponent(s.id)}`} className="adm-btn adm-btn-quiet">Tải hỏi đáp (CSV)</a>
       </div>
       <div className="adm-detail">
         <section className="adm-thread" aria-label="Hỏi đáp với AI">
@@ -316,7 +318,10 @@ function Registry({ metas, all, f, page }: { metas: SessionMeta[]; all: SessionM
           </p>
         </div>
         {metas.length > 0 && (
-          <a href={`/api/admin/export${filterQuery(f)}`} className="adm-btn adm-btn-quiet">Tải file CSV ({metas.length} dòng)</a>
+          <div className="adm-actions">
+            <DownloadSelected formId="adm-pick" />
+            <a href={`/api/admin/export${filterQuery(f)}`} className="adm-btn adm-btn-quiet">Tải danh sách CSV ({metas.length} dòng)</a>
+          </div>
         )}
       </div>
 
@@ -351,10 +356,11 @@ function Registry({ metas, all, f, page }: { metas: SessionMeta[]; all: SessionM
             : 'Không có lá số nào khớp bộ lọc. Thử bỏ bớt điều kiện hoặc bấm Bỏ lọc.'}
         </div>
       ) : (
-        <div className="adm-table-wrap">
+        <form id="adm-pick" method="post" action="/api/admin/export-qa" className="adm-table-wrap">
           <table className="adm-table">
             <thead>
               <tr>
+                <th className="adm-tick-cell"><SelectAll formId="adm-pick" /></th>
                 <th>Hoạt động cuối</th>
                 <th>Tên</th>
                 <th>Ngày sinh</th>
@@ -370,6 +376,9 @@ function Registry({ metas, all, f, page }: { metas: SessionMeta[]; all: SessionM
                 const ming = mingOf(m.mingStars, m.mingBranch);
                 return (
                   <tr key={m.id}>
+                    <td className="adm-tick-cell">
+                      <input type="checkbox" name="id" value={m.id} className="adm-tick" aria-label={`Chọn lá số ${m.name || birthDate(m)}`} />
+                    </td>
                     <td className="nowrap">
                       <Link href={`/admin${filterQuery(f, { id: m.id, page: cur > 1 ? cur : undefined })}`} className="adm-rowlink">{fmtTime(m.updatedAt)}</Link>
                     </td>
@@ -385,7 +394,7 @@ function Registry({ metas, all, f, page }: { metas: SessionMeta[]; all: SessionM
               })}
             </tbody>
           </table>
-        </div>
+        </form>
       )}
 
       {pages > 1 && (

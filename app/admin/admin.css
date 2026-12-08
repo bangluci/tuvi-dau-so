@@ -249,3 +249,10 @@
   .adm-bar-col:nth-child(even) .adm-bar-day { visibility: hidden; }
   .adm-filters input[type='search'] { max-width: none; }
 }
+
+/* Cột tick để chọn lá số tải hỏi đáp */
+.adm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.adm-actions .adm-btn:disabled { background: var(--surface); color: var(--ink-2) !important; border-color: var(--line); cursor: default; }
+.adm-table .adm-tick-cell { width: 44px; padding: 0 0 0 14px; }
+.adm-tick { width: 18px; height: 18px; margin: 0; vertical-align: middle; accent-color: var(--navy); cursor: pointer; }
+.adm-table tbody tr:has(.adm-tick:checked) { background: var(--gold-soft); }
