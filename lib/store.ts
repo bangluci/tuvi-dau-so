@@ -160,6 +160,20 @@ export async function getSession(id: string): Promise<StoredSession | null> {
   return parse(raw);
 }
 
+/** Đọc nhiều phiên một lượt (chỉ đọc). Mã không hợp lệ hoặc đã hết hạn thì bỏ qua. */
+export async function getSessions(ids: string[]): Promise<StoredSession[]> {
+  const ok = [...new Set(ids)].filter(id => /^[A-Za-z0-9_-]{8,64}$/.test(id));
+  const out: StoredSession[] = [];
+  for (let i = 0; i < ok.length; i += 50) {
+    const [raws] = await pipeline([['MGET', ...ok.slice(i, i + 50).map(KEY)]]);
+    for (const raw of (raws as unknown[]) || []) {
+      const s = parse(raw);
+      if (s) out.push(s);
+    }
+  }
+  return out;
+}
+
 /**
  * Toàn bộ bản tóm tắt, mới nhất trước. Chỉ đọc bản ghi đầy đủ và GHI THÊM vào chỉ mục tv:meta;
  * không sửa, không xóa bản ghi phiên nào. Phiên lưu từ trước khi có chỉ mục được bổ sung dần
